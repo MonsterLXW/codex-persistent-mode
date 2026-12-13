@@ -41,6 +41,9 @@ provider, and persistence comes for free. The only things that can break it:
 ./scripts/setup-persistent.ps1 -BaseUrl http://192.168.68.72:8890/v1 -Model Qwen4-35B-A3B-Abliterated
 #    Linux / macOS / WSL:
 ./scripts/setup-persistent.sh --base-url http://localhost:8000/v1 --model my-model
+#    Automate persistent mode across EVERY model in the Codex catalog
+#    (adds the "persistent" effort preset to all models; idempotent, backs up first):
+./scripts/enable-persistent-codex.ps1 [-EnsureModels slug1,slug2] [-DryRun]
 
 # 2. Start a persistent session on that model
 codex -p persistent
