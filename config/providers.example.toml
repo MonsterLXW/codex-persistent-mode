@@ -1,0 +1,69 @@
+# Codex persistent-mode provider recipes.
+# Merge the block you need into ~/.codex/config.toml, or use it inside a
+# profile file (~/.codex/<name>.config.toml, selected with `codex -p <name>`).
+#
+# Persistence (saved sessions + per-thread model/provider memory) is automatic
+# for every provider below. IDs `openai`, `ollama`, `lmstudio`,
+# `amazon-bedrock`, `amazon-bedrock-runtime`, `gcp` are reserved — don't
+# redefine them as custom providers.
+
+# --- Any OpenAI-compatible server (vLLM, TGI, llama.cpp, corporate proxy) ---
+[model_providers.my-local]
+name = "My local model"
+base_url = "http://localhost:8000/v1"
+wire_api = "responses"        # use "chat" if the server only exposes /v1/chat/completions
+requires_openai_auth = false  # no API key needed
+
+# --- Ollama (built-in id, just set the default for --oss runs) ---
+# oss_provider = "ollama"
+# then: codex --oss
+
+# --- LM Studio (built-in id) ---
+# oss_provider = "lmstudio"
+# then: codex --oss
+
+# --- Keyed cloud provider (OpenRouter and similar) ---
+# [model_providers.openrouter]
+# name = "OpenRouter"
+# base_url = "https://openrouter.ai/api/v1"
+# env_key = "OPENROUTER_API_KEY"     # key read from this environment variable
+# wire_api = "chat"
+
+# --- Azure OpenAI ---
+# [model_providers.azure]
+# name = "Azure"
+# base_url = "https://YOUR_PROJECT.openai.azure.com/openai"
+# env_key = "AZURE_OPENAI_API_KEY"
+# query_params = { api-version = "2025-04-01-preview" }
+# wire_api = "responses"
+
+# --- Amazon Bedrock (built-in ids: amazon-bedrock or amazon-bedrock-runtime) ---
+# model_provider = "amazon-bedrock"
+# [model_providers.amazon-bedrock.aws]
+# profile = "default"
+# region = "us-east-1"
+
+# --- Google Cloud Vertex AI (built-in id: gcp) ---
+# model_provider = "gcp"
+# [model_providers.gcp]
+# project_id = "my-project"
+# location = "global"
+
+# --- Command-backed auth (fetch bearer tokens from a credential helper) ---
+# [model_providers.gateway.auth]
+# command = "/usr/local/bin/fetch-codex-token"
+# args = ["--audience", "codex"]
+# timeout_ms = 5000
+# refresh_interval_ms = 300000   # proactive refresh; 0 = retry-after-failure only
+# (don't combine [model_providers.x.auth] with env_key, experimental_bearer_token,
+#  or requires_openai_auth)
+
+# --- Extra request headers ---
+# [model_providers.my-local]
+# http_headers = { "X-Example-Header" = "example-value" }
+# env_http_headers = { "X-Example-Features" = "EXAMPLE_FEATURES" }
+
+# --- History persistence tuning (applies to ALL providers) ---
+# [history]
+# persistence = "full"          # default; "none" disables local transcripts
+# max_bytes = 104857600         # 100 MiB cap; oldest entries dropped+compacted
