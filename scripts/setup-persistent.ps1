@@ -3,6 +3,9 @@
   Set up Codex CLI persistent mode for any AI model and verify it works.
 
 .DESCRIPTION
+  0. Asks a few quick questions (where the model runs, URL, model id, API key)
+     and auto-configures everything. Runs automatically when no parameters
+     are passed; force it with -Interactive.
   1. Ensures Codex CLI is installed (installs/updates via npm if missing).
   2. Writes a profile (~/.codex/persistent.config.toml) wiring your model's
      provider into Codex. Sessions on that provider persist automatically.
@@ -12,7 +15,7 @@
 .EXAMPLE
   .\setup-persistent.ps1 -BaseUrl http://localhost:8000/v1 -Model qwen3-coder
   .\setup-persistent.ps1 -BaseUrl https://gateway.example.com/v1 -Model my-model -EnvKey MY_PROVIDER_API_KEY
-  .\setup-persistent.ps1   # uses defaults: http://localhost:8000/v1, my-model, responses wire API
+  .\setup-persistent.ps1 -Interactive   # wizard; also the default with no parameters
 #>
 param(
     [string]$BaseUrl  = "http://localhost:8000/v1",
@@ -21,11 +24,66 @@ param(
     [ValidateSet("responses", "chat")]
     [string]$WireApi  = "responses",
     [string]$EnvKey   = "",   # name of the env var holding the API key ("" = no auth)
-    [string]$CodexHome = $env:CODEX_HOME
+    [string]$CodexHome = $env:CODEX_HOME,
+    [switch]$Interactive
 )
 
 $ErrorActionPreference = "Stop"
 if (-not $CodexHome) { $CodexHome = Join-Path $env:USERPROFILE ".codex" }
+
+# 0. Interactive wizard: asks a few questions, then auto-configures.
+function Ask-Default([string]$Prompt, [string]$Default) {
+    $r = Read-Host ("  " + $Prompt + " [" + $Default + "]")
+    if ([string]::IsNullOrWhiteSpace($r)) { $Default } else { $r.Trim() }
+}
+
+if ($Interactive -or $PSBoundParameters.Count -eq 0) {
+    Write-Host ""
+    Write-Host "== Codex Persistent Mode - quick setup =="
+    Write-Host "   (press Enter to accept the [bracketed] default)"
+    Write-Host ""
+    Write-Host "  Where does your model run?"
+    Write-Host "    1) Local server  (vLLM / LM Studio / llama.cpp / TGI)"
+    Write-Host "    2) Ollama"
+    Write-Host "    3) Cloud / API gateway  (OpenRouter, DashScope, corporate proxy...)"
+    Write-Host "    4) Custom (any OpenAI-compatible URL)"
+    $where = Ask-Default "Choice" "1"
+    switch ($where) {
+        "2" {
+            $BaseUrl = Ask-Default "Base URL" "http://localhost:11434/v1"
+            $Model   = Ask-Default "Model id" "qwen3-coder"
+            $WireApi = Ask-Default "Wire API (responses|chat)" "chat"
+            $EnvKey  = ""
+        }
+        "3" {
+            $BaseUrl = Ask-Default "Base URL" "https://openrouter.ai/api/v1"
+            $Model   = Ask-Default "Model id" "my-model"
+            $WireApi = Ask-Default "Wire API (responses|chat)" "chat"
+            $keyAns  = Ask-Default "API key? (y/n)" "y"
+            if ($keyAns -match '^(y|yes)$') {
+                $suggest = if ($BaseUrl -match 'openrouter') { "OPENROUTER_API_KEY" }
+                           elseif ($BaseUrl -match 'dashscope') { "DASHSCOPE_API_KEY" }
+                           else { "MY_PROVIDER_API_KEY" }
+                $EnvKey = Ask-Default "Env var holding the key" $suggest
+            } else { $EnvKey = "" }
+        }
+        default {
+            $BaseUrl = Ask-Default "Base URL" "http://localhost:8000/v1"
+            $Model   = Ask-Default "Model id" "my-model"
+            $WireApi = Ask-Default "Wire API (responses|chat)" "responses"
+            $keyAns  = Ask-Default "API key? (y/n)" "n"
+            if ($keyAns -match '^(y|yes)$') {
+                $EnvKey = Ask-Default "Env var holding the key" "MY_PROVIDER_API_KEY"
+            } else { $EnvKey = "" }
+        }
+    }
+    if ($WireApi -notin @("responses", "chat")) { $WireApi = "responses" }
+    $Provider = Ask-Default "Provider id" $Provider
+    $envNote = if ($EnvKey) { " envKey=$EnvKey" } else { "" }
+    Write-Host ""
+    Write-Host "  -> model=$Model provider=$Provider base=$BaseUrl wire=$WireApi$envNote"
+    Write-Host ""
+}
 
 # 1. Codex installed?
 $codex = Get-Command codex -ErrorAction SilentlyContinue
@@ -88,7 +146,7 @@ if (Test-Path $configPath) {
 # 3. Smoke test (non-interactive session on the provider)
 Write-Host ">> Smoke test: codex exec -p persistent ..."
 $sessionsBefore = @(Get-ChildItem -Path (Join-Path $CodexHome "sessions") -Recurse -File -ErrorAction SilentlyContinue).Count
-codex exec --skip-git-repo-check -p persistent "Reply with exactly: PERSISTENT-OK"
+codex exec --skip-git-repo-check --config 'approval_policy="never"' -p persistent "Reply with exactly: PERSISTENT-OK"
 if ($LASTEXITCODE -ne 0) { throw "codex exec failed (exit $LASTEXITCODE). Check the provider URL/wire_api and try 'codex doctor'." }
 
 # 4. Verify persistence
@@ -110,7 +168,7 @@ if ($latest) {
         if ($saved -ne $Provider) { Write-Warning "Saved provider '$saved' != expected '$Provider'." }
     } else { Write-Warning "Could not find model_provider in newest rollout metadata." }
     $mod = Select-String -Path $latest.FullName -Pattern '"model"\s*:\s*"([^"]+)"' | Select-Object -First 1
-    if ($mod) { Write-Host (">> Thread metadata saved: " + $mod.Matches[0].Value) }
+    if ($mod) { Write-Host (">> Thread metadata saved model: " + $mod.Matches[0].Groups[1].Value) }
 }
 
 Write-Host ""

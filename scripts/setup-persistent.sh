@@ -2,8 +2,10 @@
 # Set up Codex CLI persistent mode for any AI model and verify it works.
 #
 #   ./setup-persistent.sh --base-url http://localhost:8000/v1 --model my-model
+#   ./setup-persistent.sh --interactive        # or run with no args at all
 #
-# Steps: ensure codex installed -> write profile -> smoke test -> verify session saved.
+# Steps: (optional wizard) -> ensure codex installed -> write profile
+# -> smoke test -> verify session saved.
 set -euo pipefail
 
 BASE_URL="http://localhost:8000/v1"
@@ -11,6 +13,8 @@ MODEL="my-model"
 PROVIDER="my-local"
 WIRE_API="responses"   # responses | chat
 ENV_KEY=""             # name of env var holding the API key ("" = no auth)
+INTERACTIVE=0
+if [[ $# -eq 0 ]]; then INTERACTIVE=1; fi   # no args = run the wizard
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -19,12 +23,71 @@ while [[ $# -gt 0 ]]; do
     --provider) PROVIDER="$2"; shift 2;;
     --wire-api) WIRE_API="$2"; shift 2;;
     --env-key)  ENV_KEY="$2"; shift 2;;
+    --interactive) INTERACTIVE=1; shift;;
     *) echo "unknown arg: $1" >&2; exit 1;;
   esac
 done
 
+# --- Interactive wizard: asks a few questions, then auto-configures ---
+# Reads from /dev/tty when available so it works under `curl ... | bash`.
+ask_default() { # ask_default <prompt> <default>  -> result in $REPLY
+  # Question goes to stdout (always visible); answers come from the tty when
+  # one exists, otherwise the default is used (safe under `curl ... | bash`,
+  # where stdin is the script itself and must not be consumed).
+  local prompt="$1" def="$2" ans=""
+  echo "  $prompt [$def]"
+  read -r ans < /dev/tty 2>/dev/null || ans=""
+  REPLY="${ans:-$def}"
+}
+
+if [[ "$INTERACTIVE" -eq 1 ]]; then
+  echo ""
+  echo "== Codex Persistent Mode - quick setup =="
+  echo "   (press Enter to accept the [bracketed] default)"
+  echo ""
+  echo "  Where does your model run?"
+  echo "    1) Local server  (vLLM / LM Studio / llama.cpp / TGI)"
+  echo "    2) Ollama"
+  echo "    3) Cloud / API gateway  (OpenRouter, DashScope, corporate proxy...)"
+  echo "    4) Custom (any OpenAI-compatible URL)"
+  ask_default "Choice" "1"
+  case "$REPLY" in
+    2) ask_default "Base URL" "http://localhost:11434/v1"; BASE_URL="$REPLY"
+       ask_default "Model id" "qwen3-coder";               MODEL="$REPLY"
+       ask_default "Wire API (responses|chat)" "chat";    WIRE_API="$REPLY"
+       ENV_KEY="" ;;
+    3) ask_default "Base URL" "https://openrouter.ai/api/v1"; BASE_URL="$REPLY"
+       ask_default "Model id" "my-model";                    MODEL="$REPLY"
+       ask_default "Wire API (responses|chat)" "chat";       WIRE_API="$REPLY"
+       ask_default "API key? (y/n)" "y"
+       if [[ "$REPLY" =~ ^([yY]|[yY]es)$ ]]; then
+         case "$BASE_URL" in
+           *openrouter*) KEY_SUGGEST="OPENROUTER_API_KEY" ;;
+           *dashscope*)  KEY_SUGGEST="DASHSCOPE_API_KEY" ;;
+           *)            KEY_SUGGEST="MY_PROVIDER_API_KEY" ;;
+         esac
+         ask_default "Env var holding the key" "$KEY_SUGGEST"; ENV_KEY="$REPLY"
+       else
+         ENV_KEY=""
+       fi ;;
+    *) ask_default "Base URL" "$BASE_URL"; BASE_URL="$REPLY"
+       ask_default "Model id" "$MODEL";     MODEL="$REPLY"
+       ask_default "Wire API (responses|chat)" "$WIRE_API"; WIRE_API="$REPLY"
+       ask_default "API key? (y/n)" "n"
+       if [[ "$REPLY" =~ ^([yY]|[yY]es)$ ]]; then
+         ask_default "Env var holding the key" "MY_PROVIDER_API_KEY"; ENV_KEY="$REPLY"
+       else
+         ENV_KEY=""
+       fi ;;
+  esac
+  ask_default "Provider id" "$PROVIDER"; PROVIDER="$REPLY"
+  echo ""
+  echo "  -> model=$MODEL provider=$PROVIDER base=$BASE_URL wire=$WIRE_API${ENV_KEY:+ envKey=$ENV_KEY}"
+  echo ""
+fi
+
 ENV_LINE=""
-[[ -n "$ENV_KEY" ]] && ENV_LINE="env_key = \"$ENV_KEY\""
+if [[ -n "$ENV_KEY" ]]; then ENV_LINE="env_key = \"$ENV_KEY\""; fi
 
 CODEX_HOME="${CODEX_HOME:-$HOME/.codex}"
 
@@ -79,7 +142,7 @@ echo ">> Set base defaults: model=\"$MODEL\" model_provider=\"$PROVIDER\""
 # 3. Smoke test
 echo ">> Smoke test: codex exec -p persistent ..."
 BEFORE=$( { find "$CODEX_HOME/sessions" -type f 2>/dev/null || true; } | wc -l | tr -d ' ')
-codex exec --skip-git-repo-check -p persistent "Reply with exactly: PERSISTENT-OK" \
+codex exec --skip-git-repo-check --config 'approval_policy="never"' -p persistent "Reply with exactly: PERSISTENT-OK" \
   || { echo "codex exec failed. Check base_url/wire_api, then run: codex doctor" >&2; exit 1; }
 
 # 4. Verify persistence
@@ -98,8 +161,8 @@ if [[ -n "$LATEST" ]]; then
   else
     echo "WARNING: newest rollout did not record model_provider=\"$PROVIDER\"." >&2
   fi
-  SAVED_MODEL=$(grep -m1 -o '"model":"[^"]*"' "$LATEST" || true)
-  if [[ -n "$SAVED_MODEL" ]]; then echo ">> Thread metadata saved: $SAVED_MODEL"; fi
+  SAVED_MODEL=$(grep -m1 -o '"model":"[^"]*"' "$LATEST" | cut -d'"' -f4 || true)
+  if [[ -n "$SAVED_MODEL" ]]; then echo ">> Thread metadata saved model: $SAVED_MODEL"; fi
 fi
 
 echo ""

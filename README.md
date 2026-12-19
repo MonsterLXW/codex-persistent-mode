@@ -47,6 +47,11 @@ curl -fsSL https://raw.githubusercontent.com/MonsterLXW/codex-persistent-mode/ma
 #    Or from a clone, with your own endpoint/model (add -EnvKey for keyed gateways):
 ./scripts/setup-persistent.ps1 -BaseUrl http://localhost:8000/v1 -Model qwen3-coder
 ./scripts/setup-persistent.sh  --base-url http://localhost:8000/v1 --model qwen3-coder
+
+#    Prefer being asked? Both scripts have an interactive wizard that asks a
+#    few questions (where the model runs, base URL, model id, API key env var,
+#    provider id) and auto-configures everything. It runs automatically when
+#    you pass no arguments; force it with -Interactive / --interactive.
 #    Automate persistent mode across EVERY model in the Codex catalog
 #    (adds the "persistent" effort preset to all models; idempotent, backs up first):
 ./scripts/enable-persistent-codex.ps1 [-EnsureModels slug1,slug2] [-DryRun]
