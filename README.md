@@ -36,11 +36,17 @@ provider, and persistence comes for free. The only things that can break it:
 ## Quick start
 
 ```bash
-# 1. One-line setup (writes a profile + smoke-tests + verifies persistence)
+# 1. One-line setup — no clone needed; runs with zero arguments
+#    (defaults: http://localhost:8000/v1, model "my-model", responses wire API).
+#    Writes a profile + merges the provider + smoke-tests + verifies persistence.
 #    Windows (PowerShell):
-./scripts/setup-persistent.ps1 -BaseUrl http://192.168.68.72:8890/v1 -Model Qwen4-35B-A3B-Abliterated
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/MonsterLXW/codex-persistent-mode/main/scripts/setup-persistent.ps1 -UseBasicParsing)))
 #    Linux / macOS / WSL:
-./scripts/setup-persistent.sh --base-url http://localhost:8000/v1 --model my-model
+curl -fsSL https://raw.githubusercontent.com/MonsterLXW/codex-persistent-mode/main/scripts/setup-persistent.sh | bash
+
+#    Or from a clone, with your own endpoint/model (add -EnvKey for keyed gateways):
+./scripts/setup-persistent.ps1 -BaseUrl http://localhost:8000/v1 -Model qwen3-coder
+./scripts/setup-persistent.sh  --base-url http://localhost:8000/v1 --model qwen3-coder
 #    Automate persistent mode across EVERY model in the Codex catalog
 #    (adds the "persistent" effort preset to all models; idempotent, backs up first):
 ./scripts/enable-persistent-codex.ps1 [-EnsureModels slug1,slug2] [-DryRun]
@@ -66,7 +72,12 @@ name = "My local model"
 base_url = "http://localhost:8000/v1"
 wire_api = "responses"        # or "chat" if the server only has /v1/chat/completions
 requires_openai_auth = false  # local/no-key servers: skip the ChatGPT login dance
+# env_key = "MY_PROVIDER_API_KEY"  # keyed gateways: key read from this env var
 ```
+
+For a keyed gateway, set the env var persistently so the key survives restarts —
+`setx MY_PROVIDER_API_KEY <key>` (Windows, user scope) or an `export` line in your
+shell profile (Linux/macOS) — then restart the app.
 
 ### Wire API choice
 
@@ -105,8 +116,9 @@ codex resume --last
 codex queue --thread <session-id-or-name> --message "keep going" --resume
 ```
 
-The setup scripts do exactly this and print the session file they created, so
-you can watch persistence happen.
+The setup scripts do exactly this — plus they grep the newest rollout's
+metadata for `model_provider`/`model`, proving the saved thread will reconnect
+to the same backend on resume, not just that a transcript file exists.
 
 ## Notes & gotchas
 
@@ -119,3 +131,7 @@ you can watch persistence happen.
 - Cap history size with `[history] max_bytes = 104857600` (100 MiB) so the
   oldest entries get dropped and compacted automatically.
 - `codex doctor` checks config, auth, and runtime health if a session misbehaves.
+- The ChatGPT/Codex **desktop app** shares `~/.codex/config.toml` — config and
+  env-var changes need an app restart to take effect. Verify the backend really
+  serves your model before wiring it (`curl <base_url>/models` with the key);
+  ephemeral tunnel URLs die silently, so re-probe after any restart.

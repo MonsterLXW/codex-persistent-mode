@@ -10,6 +10,7 @@ BASE_URL="http://localhost:8000/v1"
 MODEL="my-model"
 PROVIDER="my-local"
 WIRE_API="responses"   # responses | chat
+ENV_KEY=""             # name of env var holding the API key ("" = no auth)
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -17,9 +18,13 @@ while [[ $# -gt 0 ]]; do
     --model)    MODEL="$2"; shift 2;;
     --provider) PROVIDER="$2"; shift 2;;
     --wire-api) WIRE_API="$2"; shift 2;;
+    --env-key)  ENV_KEY="$2"; shift 2;;
     *) echo "unknown arg: $1" >&2; exit 1;;
   esac
 done
+
+ENV_LINE=""
+[[ -n "$ENV_KEY" ]] && ENV_LINE="env_key = \"$ENV_KEY\""
 
 CODEX_HOME="${CODEX_HOME:-$HOME/.codex}"
 
@@ -44,6 +49,7 @@ name = "$PROVIDER ($BASE_URL)"
 base_url = "$BASE_URL"
 wire_api = "$WIRE_API"
 requires_openai_auth = false
+$ENV_LINE
 EOF
 echo ">> Wrote profile: $PROFILE"
 
@@ -52,7 +58,8 @@ PROVIDER_BLOCK="[model_providers.$PROVIDER]
 name = \"$PROVIDER ($BASE_URL)\"
 base_url = \"$BASE_URL\"
 wire_api = \"$WIRE_API\"
-requires_openai_auth = false"
+requires_openai_auth = false
+$ENV_LINE"
 touch "$CONFIG"
 if grep -q "^\[model_providers\.$PROVIDER\]" "$CONFIG"; then
   echo ">> Provider '$PROVIDER' already in base config.toml - left untouched"
@@ -71,15 +78,28 @@ echo ">> Set base defaults: model=\"$MODEL\" model_provider=\"$PROVIDER\""
 
 # 3. Smoke test
 echo ">> Smoke test: codex exec -p persistent ..."
-BEFORE=$(find "$CODEX_HOME/sessions" -type f 2>/dev/null | wc -l | tr -d ' ')
+BEFORE=$( { find "$CODEX_HOME/sessions" -type f 2>/dev/null || true; } | wc -l | tr -d ' ')
 codex exec --skip-git-repo-check -p persistent "Reply with exactly: PERSISTENT-OK" \
   || { echo "codex exec failed. Check base_url/wire_api, then run: codex doctor" >&2; exit 1; }
 
 # 4. Verify persistence
-AFTER=$(find "$CODEX_HOME/sessions" -type f 2>/dev/null | wc -l | tr -d ' ')
+AFTER=$( { find "$CODEX_HOME/sessions" -type f 2>/dev/null || true; } | wc -l | tr -d ' ')
 echo ">> Session threads: $BEFORE before, $AFTER after (+$((AFTER - BEFORE)))"
 if [[ "$AFTER" -le "$BEFORE" ]]; then
   echo "WARNING: no new session file detected - check [history] persistence in config." >&2
+fi
+
+# 5. Prove the saved thread remembered the backend route (model + provider),
+#    so `codex resume` reconnects to the same backend, not just "a file exists".
+LATEST=$( { find "$CODEX_HOME/sessions" -name '*.jsonl' -type f -printf '%T@ %p\n' 2>/dev/null || true; } | sort -rn | head -1 | cut -d' ' -f2-)
+if [[ -n "$LATEST" ]]; then
+  if grep -q "\"model_provider\":\"$PROVIDER\"" "$LATEST"; then
+    echo ">> Thread metadata saved provider: $PROVIDER (resume restores it)"
+  else
+    echo "WARNING: newest rollout did not record model_provider=\"$PROVIDER\"." >&2
+  fi
+  SAVED_MODEL=$(grep -m1 -o '"model":"[^"]*"' "$LATEST" || true)
+  if [[ -n "$SAVED_MODEL" ]]; then echo ">> Thread metadata saved: $SAVED_MODEL"; fi
 fi
 
 echo ""
@@ -87,3 +107,9 @@ echo "Done. Persistent mode is live for '$MODEL' on '$PROVIDER'."
 echo "  Start a session:   codex -p persistent"
 echo "  Resume the last:   codex resume --last   (model+provider restored from thread metadata)"
 echo "  Queue a message:   codex queue --thread <id-or-name> --message \"keep going\" --resume"
+if [[ -n "$ENV_KEY" ]]; then
+  echo ""
+  echo "Note: '$PROVIDER' reads its API key from env var $ENV_KEY."
+  echo "  Set it persistently (then restart any Codex/ChatGPT desktop app):"
+  echo "    echo 'export $ENV_KEY=<your-key>' >> ~/.bashrc   # or your shell's profile"
+fi
