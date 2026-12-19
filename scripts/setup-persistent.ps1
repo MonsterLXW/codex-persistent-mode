@@ -25,64 +25,128 @@ param(
     [string]$WireApi  = "responses",
     [string]$EnvKey   = "",   # name of the env var holding the API key ("" = no auth)
     [string]$CodexHome = $env:CODEX_HOME,
-    [switch]$Interactive
+    [switch]$Interactive,
+    [switch]$DryRun   # preview the config without writing anything
 )
 
 $ErrorActionPreference = "Stop"
 if (-not $CodexHome) { $CodexHome = Join-Path $env:USERPROFILE ".codex" }
 
 # 0. Interactive wizard: asks a few questions, then auto-configures.
+# Every answer has a sensible default; Enter accepts it. Invalid answers
+# re-ask with a hint instead of failing.
 function Ask-Default([string]$Prompt, [string]$Default) {
     $r = Read-Host ("  " + $Prompt + " [" + $Default + "]")
     if ([string]::IsNullOrWhiteSpace($r)) { $Default } else { $r.Trim() }
 }
+function Ask-Url([string]$Default) {
+    while ($true) {
+        $r = Ask-Default "Base URL" $Default
+        if ($r -match '^https?://\S+$') { return $r }
+        Write-Host "    Hmm, that doesn't look like a URL. Try something like http://localhost:8000/v1"
+    }
+}
+function Ask-Choice([string]$Prompt, [string[]]$Options, [string]$Default) {
+    while ($true) {
+        $r = Ask-Default ("$Prompt (" + ($Options -join " / ") + ")") $Default
+        if ($Options -contains $r) { return $r }
+        Write-Host ("    Please pick one of: " + ($Options -join ", "))
+    }
+}
+function Ask-YesNo([string]$Prompt, [string]$Default) {
+    while ($true) {
+        $r = Ask-Default $Prompt $Default
+        if ($r -match '^(y|yes|n|no)$') { return $r -match '^(y|yes)$' }
+        Write-Host "    Please answer y or n."
+    }
+}
+function Ask-Slug([string]$Prompt, [string]$Default) {
+    while ($true) {
+        $r = Ask-Default $Prompt $Default
+        if ($r -match '^[A-Za-z0-9._-]+$') { return $r }
+        Write-Host "    Use letters, numbers, dot, dash or underscore only (no spaces)."
+    }
+}
 
-if ($Interactive -or $PSBoundParameters.Count -eq 0) {
+# Run the wizard when the caller didn't pin down any config choices
+# (that includes -DryRun / -Interactive alone: they preview or force it).
+$configChoices = @($PSBoundParameters.Keys | Where-Object { $_ -notin @("DryRun", "Interactive") })
+if ($Interactive -or $configChoices.Count -eq 0) {
     Write-Host ""
-    Write-Host "== Codex Persistent Mode - quick setup =="
-    Write-Host "   (press Enter to accept the [bracketed] default)"
+    Write-Host "Codex Persistent Mode - quick setup"
+    Write-Host "===================================="
+    Write-Host "  Your conversations will be saved locally and can be resumed"
+    Write-Host "  later on the same model. Press Enter at any question to"
+    Write-Host "  accept the [bracketed] suggestion."
     Write-Host ""
     Write-Host "  Where does your model run?"
     Write-Host "    1) Local server  (vLLM / LM Studio / llama.cpp / TGI)"
     Write-Host "    2) Ollama"
     Write-Host "    3) Cloud / API gateway  (OpenRouter, DashScope, corporate proxy...)"
     Write-Host "    4) Custom (any OpenAI-compatible URL)"
-    $where = Ask-Default "Choice" "1"
+    $where = Ask-Choice "Choice" @("1","2","3","4") "1"
     switch ($where) {
+        "1" {
+            $BaseUrl = Ask-Url "http://localhost:8000/v1"
+            $Model   = Ask-Default "Model name / id (what your server lists in /v1/models)" "my-model"
+            $WireApi = Ask-Choice "Wire API" @("responses","chat") "responses"
+            $EnvKey  = ""
+        }
         "2" {
-            $BaseUrl = Ask-Default "Base URL" "http://localhost:11434/v1"
-            $Model   = Ask-Default "Model id" "qwen3-coder"
-            $WireApi = Ask-Default "Wire API (responses|chat)" "chat"
+            $BaseUrl = Ask-Url "http://localhost:11434/v1"
+            $Model   = Ask-Default "Model name (e.g. 'ollama list')" "qwen3-coder"
+            $WireApi = Ask-Choice "Wire API" @("responses","chat") "chat"
             $EnvKey  = ""
         }
         "3" {
-            $BaseUrl = Ask-Default "Base URL" "https://openrouter.ai/api/v1"
-            $Model   = Ask-Default "Model id" "my-model"
-            $WireApi = Ask-Default "Wire API (responses|chat)" "chat"
-            $keyAns  = Ask-Default "API key? (y/n)" "y"
-            if ($keyAns -match '^(y|yes)$') {
+            $BaseUrl = Ask-Url "https://openrouter.ai/api/v1"
+            $Model   = Ask-Default "Model name (the gateway's model id)" "my-model"
+            $WireApi = Ask-Choice "Wire API (most gateways: chat)" @("responses","chat") "chat"
+            if (Ask-YesNo "Does this endpoint need an API key? (y/n)" "y") {
                 $suggest = if ($BaseUrl -match 'openrouter') { "OPENROUTER_API_KEY" }
                            elseif ($BaseUrl -match 'dashscope') { "DASHSCOPE_API_KEY" }
                            else { "MY_PROVIDER_API_KEY" }
-                $EnvKey = Ask-Default "Env var holding the key" $suggest
+                $EnvKey = Ask-Slug "Env var that will hold your key" $suggest
             } else { $EnvKey = "" }
         }
         default {
-            $BaseUrl = Ask-Default "Base URL" "http://localhost:8000/v1"
-            $Model   = Ask-Default "Model id" "my-model"
-            $WireApi = Ask-Default "Wire API (responses|chat)" "responses"
-            $keyAns  = Ask-Default "API key? (y/n)" "n"
-            if ($keyAns -match '^(y|yes)$') {
-                $EnvKey = Ask-Default "Env var holding the key" "MY_PROVIDER_API_KEY"
+            $BaseUrl = Ask-Url "http://localhost:8000/v1"
+            $Model   = Ask-Default "Model name / id" "my-model"
+            $WireApi = Ask-Choice "Wire API" @("responses","chat") "responses"
+            if (Ask-YesNo "Does this endpoint need an API key? (y/n)" "n") {
+                $EnvKey = Ask-Slug "Env var that will hold your key" "MY_PROVIDER_API_KEY"
             } else { $EnvKey = "" }
         }
     }
-    if ($WireApi -notin @("responses", "chat")) { $WireApi = "responses" }
-    $Provider = Ask-Default "Provider id" $Provider
-    $envNote = if ($EnvKey) { " envKey=$EnvKey" } else { "" }
+    $Provider = Ask-Slug "Provider id (internal name for this route)" $Provider
+    $envNote = if ($EnvKey) { ", key from env var $EnvKey" } else { ", no API key" }
     Write-Host ""
-    Write-Host "  -> model=$Model provider=$Provider base=$BaseUrl wire=$WireApi$envNote"
+    Write-Host "  Here's what I'll set up:"
+    Write-Host "    model:     $Model"
+    Write-Host "    provider:  $Provider -> $BaseUrl [$WireApi]$envNote"
+    Write-Host "    files:     ~/.codex/persistent.config.toml + config.toml merge"
+    Write-Host "               (your existing settings are preserved)"
     Write-Host ""
+    if ($DryRun) {
+        Write-Host "  Dry run - nothing was written. Re-run without -DryRun to apply."
+        return
+    }
+    if (-not (Ask-YesNo "Proceed? (y/n)" "y")) {
+        Write-Host "  Cancelled - nothing was changed. Re-run anytime."
+        return
+    }
+    Write-Host ""
+}
+
+if ($DryRun) {
+    # flags-driven path (no wizard): preview only
+    $envNote = if ($EnvKey) { " env_key = `"$EnvKey`"" } else { "" }
+    Write-Host ">> dry run - would write:"
+    Write-Host "   model = `"$Model`""
+    Write-Host "   model_provider = `"$Provider`""
+    Write-Host "   [model_providers.$Provider] base_url = `"$BaseUrl`" wire_api = `"$WireApi`"$envNote"
+    Write-Host ">> no files touched; re-run without -DryRun to apply."
+    return
 }
 
 # 1. Codex installed?

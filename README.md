@@ -33,34 +33,59 @@ provider, and persistence comes for free. The only things that can break it:
 - auth settings that make every request fail (then threads save but never run),
 - `wire_api` mismatched with what your server actually exposes.
 
-## Quick start
+## Quick start (the easy way)
+
+Run the one-liner for your OS with **no arguments** and answer a few short
+questions — it takes about 30 seconds:
+
+```powershell
+# Windows (PowerShell):
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/MonsterLXW/codex-persistent-mode/main/scripts/setup-persistent.ps1 -UseBasicParsing)))
+```
+```bash
+# Linux / macOS / WSL:
+curl -fsSL https://raw.githubusercontent.com/MonsterLXW/codex-persistent-mode/main/scripts/setup-persistent.sh | bash
+```
+
+The wizard asks (Enter always accepts the [bracketed] suggestion):
+
+| # | Question | Why it matters |
+|---|----------|----------------|
+| 1 | Where does your model run? (local / Ollama / cloud gateway / custom) | picks sensible defaults for everything below |
+| 2 | Base URL | where Codex sends your prompts |
+| 3 | Model name | what your server lists in `/v1/models` |
+| 4 | Wire API (`responses` or `chat`) | which endpoint shape your server exposes |
+| 5 | API key? | if yes, the env var that will hold it (suggested from the URL) |
+| 6 | Provider id | internal name for the route (default `my-local`) |
+
+Then it installs Codex if needed, writes the config (existing settings are
+preserved, nothing is overwritten blindly), smoke-tests a real session against
+your backend, and proves persistence by checking the saved thread's metadata.
+You see a summary and confirm **before** anything is written.
+
+Want to peek first? Add `-DryRun` (PowerShell) / `--dry-run` (bash) and it
+prints the config it would write without touching any files.
+
+Prefer flags over questions? Everything the wizard collects is a parameter:
 
 ```bash
-# 1. One-line setup — no clone needed; runs with zero arguments
-#    (defaults: http://localhost:8000/v1, model "my-model", responses wire API).
-#    Writes a profile + merges the provider + smoke-tests + verifies persistence.
-#    Windows (PowerShell):
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/MonsterLXW/codex-persistent-mode/main/scripts/setup-persistent.ps1 -UseBasicParsing)))
-#    Linux / macOS / WSL:
-curl -fsSL https://raw.githubusercontent.com/MonsterLXW/codex-persistent-mode/main/scripts/setup-persistent.sh | bash
-
-#    Or from a clone, with your own endpoint/model (add -EnvKey for keyed gateways):
+# from a clone (or anywhere):
 ./scripts/setup-persistent.ps1 -BaseUrl http://localhost:8000/v1 -Model qwen3-coder
 ./scripts/setup-persistent.sh  --base-url http://localhost:8000/v1 --model qwen3-coder
+# keyed gateway: add -EnvKey MY_PROVIDER_API_KEY / --env-key MY_PROVIDER_API_KEY
+# preview only:  add -DryRun / --dry-run
+# force wizard:  add -Interactive / --interactive
 
-#    Prefer being asked? Both scripts have an interactive wizard that asks a
-#    few questions (where the model runs, base URL, model id, API key env var,
-#    provider id) and auto-configures everything. It runs automatically when
-#    you pass no arguments; force it with -Interactive / --interactive.
-#    Automate persistent mode across EVERY model in the Codex catalog
-#    (adds the "persistent" effort preset to all models; idempotent, backs up first):
+# automate persistent mode across EVERY model in the Codex catalog
+# (adds the "persistent" effort preset to all models; idempotent, backs up first):
 ./scripts/enable-persistent-codex.ps1 [-EnsureModels slug1,slug2] [-DryRun]
+```
 
-# 2. Start a persistent session on that model
-codex -p persistent
+After setup, daily use:
 
-# 3. Later — continue it on the SAME model, no flags needed
-codex resume --last
+```bash
+codex -p persistent      # start a persistent session on that model
+codex resume --last      # later — continue it on the SAME model, no flags
 ```
 
 ## The core config (any OpenAI-compatible server)
@@ -124,6 +149,19 @@ codex queue --thread <session-id-or-name> --message "keep going" --resume
 The setup scripts do exactly this — plus they grep the newest rollout's
 metadata for `model_provider`/`model`, proving the saved thread will reconnect
 to the same backend on resume, not just that a transcript file exists.
+
+## If something goes wrong
+
+- **Smoke test failed** → run `codex doctor`, then check the server is really
+  up: `curl <base_url>/models` (add `-H "Authorization: Bearer <key>"` for
+  keyed providers). Most common causes: wrong `wire_api` (try the other one),
+  a dead/expired tunnel URL, or the key env var not set in this terminal.
+- **Sessions don't seem to save** → check `[history] persistence` in
+  `~/.codex/config.toml`; transcripts live under `~/.codex/sessions`.
+- **Desktop app didn't change** → the ChatGPT/Codex app shares
+  `~/.codex/config.toml`; restart the app after config or env-var changes.
+- **Just experimenting** → `-DryRun` / `--dry-run` prints the config without
+  writing anything, so you can re-run it as many times as you like.
 
 ## Notes & gotchas
 

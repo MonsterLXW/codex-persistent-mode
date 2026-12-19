@@ -14,19 +14,25 @@ PROVIDER="my-local"
 WIRE_API="responses"   # responses | chat
 ENV_KEY=""             # name of env var holding the API key ("" = no auth)
 INTERACTIVE=0
-if [[ $# -eq 0 ]]; then INTERACTIVE=1; fi   # no args = run the wizard
+DRY_RUN=0
+GOT_CONFIG=0   # did the caller pass any actual config flags?
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --base-url) BASE_URL="$2"; shift 2;;
-    --model)    MODEL="$2"; shift 2;;
-    --provider) PROVIDER="$2"; shift 2;;
-    --wire-api) WIRE_API="$2"; shift 2;;
-    --env-key)  ENV_KEY="$2"; shift 2;;
-    --interactive) INTERACTIVE=1; shift;;
+    --base-url) BASE_URL="$2"; GOT_CONFIG=1; shift 2;;
+    --model)    MODEL="$2";    GOT_CONFIG=1; shift 2;;
+    --provider) PROVIDER="$2"; GOT_CONFIG=1; shift 2;;
+    --wire-api) WIRE_API="$2"; GOT_CONFIG=1; shift 2;;
+    --env-key)  ENV_KEY="$2";  GOT_CONFIG=1; shift 2;;
+    --interactive) INTERACTIVE=1; GOT_CONFIG=1; shift;;
+    --dry-run)  DRY_RUN=1; shift;;   # preview modifier, not a config choice
     *) echo "unknown arg: $1" >&2; exit 1;;
   esac
 done
+
+# No config choices given (or nothing at all) = run the wizard.
+# That includes "--dry-run" alone: it previews the wizard's suggestion.
+if [[ "$GOT_CONFIG" -eq 0 ]]; then INTERACTIVE=1; fi
 
 # --- Interactive wizard: asks a few questions, then auto-configures ---
 # Reads from /dev/tty when available so it works under `curl ... | bash`.
@@ -36,54 +42,119 @@ ask_default() { # ask_default <prompt> <default>  -> result in $REPLY
   # where stdin is the script itself and must not be consumed).
   local prompt="$1" def="$2" ans=""
   echo "  $prompt [$def]"
-  read -r ans < /dev/tty 2>/dev/null || ans=""
+  if { exec 3</dev/tty; } 2>/dev/null; then
+    read -r -u 3 ans || ans=""
+    exec 3<&-
+  fi
   REPLY="${ans:-$def}"
+}
+ask_url() { # ask_url <default> -> validated URL in $BASE_URL
+  local def="$1"
+  while true; do
+    ask_default "Base URL" "$def"
+    if [[ "$REPLY" =~ ^https?://[^[:space:]]+$ ]]; then BASE_URL="$REPLY"; return; fi
+    echo "    Hmm, that doesn't look like a URL. Try something like http://localhost:8000/v1"
+  done
+}
+ask_choice() { # ask_choice <prompt> <default> <options space-separated> -> $REPLY
+  local prompt="$1" def="$2" opts="$3"
+  while true; do
+    ask_default "$prompt ($opts)" "$def"
+    case " $opts " in *" $REPLY "*) return;; esac
+    echo "    Please pick one of: $opts"
+  done
+}
+ask_yesno() { # ask_yesno <prompt> <default y|n> -> 0 if yes, 1 if no
+  local prompt="$1" def="$2"
+  while true; do
+    ask_default "$prompt" "$def"
+    case "$(echo "$REPLY" | tr 'A-Z' 'a-z')" in
+      y|yes) return 0;; n|no) return 1;;
+    esac
+    echo "    Please answer y or n."
+  done
+}
+ask_slug() { # ask_slug <prompt> <default> -> validated slug in $REPLY
+  local prompt="$1" def="$2"
+  while true; do
+    ask_default "$prompt" "$def"
+    if [[ "$REPLY" =~ ^[A-Za-z0-9._-]+$ ]]; then return; fi
+    echo "    Use letters, numbers, dot, dash or underscore only (no spaces)."
+  done
 }
 
 if [[ "$INTERACTIVE" -eq 1 ]]; then
   echo ""
-  echo "== Codex Persistent Mode - quick setup =="
-  echo "   (press Enter to accept the [bracketed] default)"
+  echo "Codex Persistent Mode - quick setup"
+  echo "===================================="
+  echo "  Your conversations will be saved locally and can be resumed"
+  echo "  later on the same model. Press Enter at any question to"
+  echo "  accept the [bracketed] suggestion."
   echo ""
   echo "  Where does your model run?"
   echo "    1) Local server  (vLLM / LM Studio / llama.cpp / TGI)"
   echo "    2) Ollama"
   echo "    3) Cloud / API gateway  (OpenRouter, DashScope, corporate proxy...)"
   echo "    4) Custom (any OpenAI-compatible URL)"
-  ask_default "Choice" "1"
+  ask_choice "Choice" "1" "1 2 3 4"
   case "$REPLY" in
-    2) ask_default "Base URL" "http://localhost:11434/v1"; BASE_URL="$REPLY"
-       ask_default "Model id" "qwen3-coder";               MODEL="$REPLY"
-       ask_default "Wire API (responses|chat)" "chat";    WIRE_API="$REPLY"
+    1) ask_url "http://localhost:8000/v1"
+       ask_default "Model name / id (what your server lists in /v1/models)" "my-model"; MODEL="$REPLY"
+       ask_choice "Wire API" "responses" "responses chat"; WIRE_API="$REPLY"
        ENV_KEY="" ;;
-    3) ask_default "Base URL" "https://openrouter.ai/api/v1"; BASE_URL="$REPLY"
-       ask_default "Model id" "my-model";                    MODEL="$REPLY"
-       ask_default "Wire API (responses|chat)" "chat";       WIRE_API="$REPLY"
-       ask_default "API key? (y/n)" "y"
-       if [[ "$REPLY" =~ ^([yY]|[yY]es)$ ]]; then
+    2) ask_url "http://localhost:11434/v1"
+       ask_default "Model name (e.g. 'ollama list')" "qwen3-coder"; MODEL="$REPLY"
+       ask_choice "Wire API" "chat" "responses chat"; WIRE_API="$REPLY"
+       ENV_KEY="" ;;
+    3) ask_url "https://openrouter.ai/api/v1"
+       ask_default "Model name (the gateway's model id)" "my-model"; MODEL="$REPLY"
+       ask_choice "Wire API (most gateways: chat)" "chat" "responses chat"; WIRE_API="$REPLY"
+       if ask_yesno "Does this endpoint need an API key? (y/n)" "y"; then
          case "$BASE_URL" in
            *openrouter*) KEY_SUGGEST="OPENROUTER_API_KEY" ;;
            *dashscope*)  KEY_SUGGEST="DASHSCOPE_API_KEY" ;;
            *)            KEY_SUGGEST="MY_PROVIDER_API_KEY" ;;
          esac
-         ask_default "Env var holding the key" "$KEY_SUGGEST"; ENV_KEY="$REPLY"
+         ask_slug "Env var that will hold your key" "$KEY_SUGGEST"; ENV_KEY="$REPLY"
        else
          ENV_KEY=""
        fi ;;
-    *) ask_default "Base URL" "$BASE_URL"; BASE_URL="$REPLY"
-       ask_default "Model id" "$MODEL";     MODEL="$REPLY"
-       ask_default "Wire API (responses|chat)" "$WIRE_API"; WIRE_API="$REPLY"
-       ask_default "API key? (y/n)" "n"
-       if [[ "$REPLY" =~ ^([yY]|[yY]es)$ ]]; then
-         ask_default "Env var holding the key" "MY_PROVIDER_API_KEY"; ENV_KEY="$REPLY"
+    *) ask_url "$BASE_URL"
+       ask_default "Model name / id" "$MODEL"; MODEL="$REPLY"
+       ask_choice "Wire API" "$WIRE_API" "responses chat"; WIRE_API="$REPLY"
+       if ask_yesno "Does this endpoint need an API key? (y/n)" "n"; then
+         ask_slug "Env var that will hold your key" "MY_PROVIDER_API_KEY"; ENV_KEY="$REPLY"
        else
          ENV_KEY=""
        fi ;;
   esac
-  ask_default "Provider id" "$PROVIDER"; PROVIDER="$REPLY"
+  ask_slug "Provider id (internal name for this route)" "$PROVIDER"; PROVIDER="$REPLY"
   echo ""
-  echo "  -> model=$MODEL provider=$PROVIDER base=$BASE_URL wire=$WIRE_API${ENV_KEY:+ envKey=$ENV_KEY}"
+  echo "  Here's what I'll set up:"
+  echo "    model:     $MODEL"
+  echo "    provider:  $PROVIDER -> $BASE_URL [$WIRE_API]${ENV_KEY:+, key from env var $ENV_KEY}"
+  echo "    files:     ~/.codex/persistent.config.toml + config.toml merge"
+  echo "               (your existing settings are preserved)"
   echo ""
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    echo "  Dry run - nothing was written. Re-run without --dry-run to apply."
+    exit 0
+  fi
+  if ! ask_yesno "Proceed? (y/n)" "y"; then
+    echo "  Cancelled - nothing was changed. Re-run anytime."
+    exit 0
+  fi
+  echo ""
+fi
+
+if [[ "$DRY_RUN" -eq 1 ]]; then
+  # flags-driven path (no wizard): preview only
+  echo ">> dry run - would write:"
+  echo "   model = \"$MODEL\""
+  echo "   model_provider = \"$PROVIDER\""
+  echo "   [model_providers.$PROVIDER] base_url = \"$BASE_URL\" wire_api = \"$WIRE_API\"${ENV_KEY:+ env_key = \"$ENV_KEY\"}"
+  echo ">> no files touched; re-run without --dry-run to apply."
+  exit 0
 fi
 
 ENV_LINE=""
